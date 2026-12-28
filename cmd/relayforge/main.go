@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+
+	"github.com/afrizadwi21/relayforge-webhook-engine/internal/config"
 )
 
 type healthResponse struct {
@@ -11,6 +13,8 @@ type healthResponse struct {
 }
 
 func main() {
+	cfg := config.Load()
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -18,8 +22,9 @@ func main() {
 		_ = json.NewEncoder(w).Encode(healthResponse{Status: "ok"})
 	})
 
-	log.Println("Server berjalan di http://localhost:8080")
-	if err := http.ListenAndServe(":8080", mux); err != nil {
+	addr := ":" + cfg.Port
+	log.Printf("Server berjalan di http://localhost%s", addr)
+	if err := http.ListenAndServe(addr, mux); err != nil {
 		log.Fatalf("server gagal berjalan: %v", err)
 	}
 }
