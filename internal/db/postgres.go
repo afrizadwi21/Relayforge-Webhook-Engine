@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Connect membuat connection pool PostgreSQL dan memastikan database merespon Ping.
 func Connect(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

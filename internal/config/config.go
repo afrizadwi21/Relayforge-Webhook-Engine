@@ -2,13 +2,11 @@ package config
 
 import "os"
 
-// Config menyimpan konfigurasi aplikasi yang dibaca dari environment variable.
 type Config struct {
 	Port        string
 	DatabaseURL string
 }
 
-// Load membaca konfigurasi dari environment dengan nilai default yang aman.
 func Load() Config {
 	return Config{
 		Port:        getEnv("PORT", "8080"),
