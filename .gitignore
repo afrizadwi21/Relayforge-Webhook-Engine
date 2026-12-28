@@ -1,0 +1,18 @@
+# Binary hasil build Go
+/relayforge
+/bin/
+/dist/
+*.exe
+
+# File environment / rahasia lokal
+.env
+.env.local
+
+# Hasil test & coverage
+*.test
+coverage.out
+
+# File editor / OS
+.DS_Store
+.idea/
+.vscode/
