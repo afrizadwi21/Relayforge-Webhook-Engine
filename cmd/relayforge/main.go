@@ -8,6 +8,7 @@ import (
 
 	"github.com/afrizadwi21/relayforge-webhook-engine/internal/config"
 	"github.com/afrizadwi21/relayforge-webhook-engine/internal/db"
+	"github.com/afrizadwi21/relayforge-webhook-engine/internal/event"
 )
 
 type healthResponse struct {
@@ -29,17 +30,16 @@ func main() {
 	}
 	log.Println("Migrasi database selesai!")
 
+	eventRepo := event.NewRepository(pool)
+	eventHandler := event.NewHandler(eventRepo)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(healthResponse{Status: "ok"})
 	})
-	mux.HandleFunc("POST /events", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Endpoint /events belum diimplementasikan"})
-	})
+	mux.HandleFunc("POST /events", eventHandler.CreateEvent)
 
 	addr := ":" + cfg.Port
 	log.Printf("Server berjalan di http://localhost%s", addr)
