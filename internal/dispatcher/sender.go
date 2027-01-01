@@ -7,15 +7,17 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"time"
 )
 
 type Sender struct {
 	client  *http.Client
 	timeout time.Duration
+	secret  string
 }
 
-func NewSender(timeout time.Duration) *Sender {
+func NewSender(timeout time.Duration, secret string) *Sender {
 	transport := &http.Transport{
 		DialContext: (&net.Dialer{
 			Timeout:   5 * time.Second,
@@ -32,6 +34,7 @@ func NewSender(timeout time.Duration) *Sender {
 			Transport: transport,
 		},
 		timeout: timeout,
+		secret:  secret,
 	}
 }
 
@@ -46,6 +49,11 @@ func (s *Sender) Send(ctx context.Context, targetURL string, payload []byte) err
 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "Relayforge-Webhook-Engine/1.0")
+	if s.secret != "" {
+		ts := time.Now().Unix()
+		req.Header.Set("X-Relay-Timestamp", strconv.FormatInt(ts, 10))
+		req.Header.Set("X-Relay-Signature", SignPayload(s.secret, ts, payload))
+	}
 
 	resp, err := s.client.Do(req)
 	if err != nil {

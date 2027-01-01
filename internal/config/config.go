@@ -3,14 +3,16 @@ package config
 import "os"
 
 type Config struct {
-	Port        string
-	DatabaseURL string
+	Port          string
+	DatabaseURL   string
+	WebhookSecret string
 }
 
 func Load() Config {
 	return Config{
-		Port:        getEnv("PORT", "8080"),
-		DatabaseURL: getEnv("DATABASE_URL", "postgres://relayforge:relayforge_dev_password@localhost:5444/relayforge?sslmode=disable"),
+		Port:          getEnv("PORT", "8080"),
+		DatabaseURL:   getEnv("DATABASE_URL", "postgres://relayforge:relayforge_dev_password@localhost:5444/relayforge?sslmode=disable"),
+		WebhookSecret: getEnv("WEBHOOK_SECRET", "relayforge_dev_secret"),
 	}
 }
 
