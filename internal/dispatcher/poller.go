@@ -3,6 +3,7 @@ package dispatcher
 import (
 	"context"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/afrizadwi21/relayforge-webhook-engine/internal/event"
@@ -23,32 +24,55 @@ type Poller struct {
 	sender       WebhookSender
 	pollInterval time.Duration
 	batchSize    int
+	workerCount  int
 }
 
-func NewPoller(store OutboxStore, sender WebhookSender, pollInterval time.Duration, batchSize int) *Poller {
+func NewPoller(store OutboxStore, sender WebhookSender, pollInterval time.Duration, batchSize int, workerCount int) *Poller {
+	if workerCount < 1 {
+		workerCount = 1
+	}
+	if batchSize < 1 {
+		batchSize = 10
+	}
 	return &Poller{
 		store:        store,
 		sender:       sender,
 		pollInterval: pollInterval,
 		batchSize:    batchSize,
+		workerCount:  workerCount,
 	}
 }
 
 func (p *Poller) Run(ctx context.Context) {
+	jobs := make(chan event.Event, p.batchSize*2)
+	var wg sync.WaitGroup
+
+	for i := 0; i < p.workerCount; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ev := range jobs {
+				p.deliver(ev)
+			}
+		}()
+	}
+
 	ticker := time.NewTicker(p.pollInterval)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
+			close(jobs)
+			wg.Wait()
 			return
 		case <-ticker.C:
-			p.pollOnce(ctx)
+			p.pollOnce(ctx, jobs)
 		}
 	}
 }
 
-func (p *Poller) pollOnce(ctx context.Context) {
+func (p *Poller) pollOnce(ctx context.Context, jobs chan<- event.Event) {
 	events, err := p.store.ClaimPending(ctx, p.batchSize)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -58,12 +82,16 @@ func (p *Poller) pollOnce(ctx context.Context) {
 	}
 
 	for _, ev := range events {
-		p.deliver(ctx, ev)
+		select {
+		case jobs <- ev:
+		case <-ctx.Done():
+			return
+		}
 	}
 }
 
-func (p *Poller) deliver(ctx context.Context, ev event.Event) {
-	if err := p.sender.Send(ctx, ev.TargetURL, ev.Payload); err != nil {
+func (p *Poller) deliver(ev event.Event) {
+	if err := p.sender.Send(context.Background(), ev.TargetURL, ev.Payload); err != nil {
 		log.Printf("gagal mengirim event %d ke %s: %v", ev.ID, ev.TargetURL, err)
 		if markErr := p.store.MarkFailed(context.Background(), ev.ID); markErr != nil {
 			log.Printf("gagal menandai failed event %d: %v", ev.ID, markErr)

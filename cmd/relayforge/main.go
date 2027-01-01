@@ -36,7 +36,7 @@ func main() {
 	eventHandler := event.NewHandler(eventRepo)
 
 	sender := dispatcher.NewSender(5 * time.Second)
-	poller := dispatcher.NewPoller(eventRepo, sender, 500*time.Millisecond, 50)
+	poller := dispatcher.NewPoller(eventRepo, sender, 500*time.Millisecond, 50, 10)
 	go poller.Run(context.Background())
 
 	mux := http.NewServeMux()
