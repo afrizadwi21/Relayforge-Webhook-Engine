@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/afrizadwi21/relayforge-webhook-engine/internal/config"
 	"github.com/afrizadwi21/relayforge-webhook-engine/internal/db"
+	"github.com/afrizadwi21/relayforge-webhook-engine/internal/dispatcher"
 	"github.com/afrizadwi21/relayforge-webhook-engine/internal/event"
 )
 
@@ -32,6 +34,10 @@ func main() {
 
 	eventRepo := event.NewRepository(pool)
 	eventHandler := event.NewHandler(eventRepo)
+
+	sender := dispatcher.NewSender(5 * time.Second)
+	poller := dispatcher.NewPoller(eventRepo, sender, 500*time.Millisecond, 50)
+	go poller.Run(context.Background())
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
