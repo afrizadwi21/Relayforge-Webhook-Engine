@@ -10,11 +10,15 @@ import (
 )
 
 type Event struct {
-	ID        int64           `json:"id"`
-	TargetURL string          `json:"target_url"`
-	Payload   json.RawMessage `json:"payload"`
-	Status    string          `json:"status"`
-	CreatedAt time.Time       `json:"created_at"`
+	ID          int64           `json:"id"`
+	TargetURL   string          `json:"target_url"`
+	Payload     json.RawMessage `json:"payload"`
+	Status      string          `json:"status"`
+	Attempts    int             `json:"attempts"`
+	MaxAttempts int             `json:"max_attempts"`
+	NextRetryAt time.Time       `json:"next_retry_at"`
+	LastError   string          `json:"last_error,omitempty"`
+	CreatedAt   time.Time       `json:"created_at"`
 }
 
 type Repository struct {
@@ -29,7 +33,7 @@ func (r *Repository) Create(ctx context.Context, targetURL string, payload json.
 	query := `
 		INSERT INTO events (target_url, payload)
 		VALUES ($1, $2)
-		RETURNING id, target_url, payload, status, created_at
+		RETURNING id, target_url, payload, status, attempts, max_attempts, next_retry_at, last_error, created_at
 	`
 
 	var ev Event
@@ -38,6 +42,10 @@ func (r *Repository) Create(ctx context.Context, targetURL string, payload json.
 		&ev.TargetURL,
 		&ev.Payload,
 		&ev.Status,
+		&ev.Attempts,
+		&ev.MaxAttempts,
+		&ev.NextRetryAt,
+		&ev.LastError,
 		&ev.CreatedAt,
 	)
 	if err != nil {
@@ -57,10 +65,10 @@ func (r *Repository) ClaimPending(ctx context.Context, limit int) ([]Event, erro
 	}()
 
 	selectQuery := `
-		SELECT id, target_url, payload, status, created_at
+		SELECT id, target_url, payload, status, attempts, max_attempts, next_retry_at, last_error, created_at
 		FROM events
-		WHERE status = 'pending'
-		ORDER BY created_at ASC
+		WHERE status = 'pending' AND next_retry_at <= NOW()
+		ORDER BY next_retry_at ASC, created_at ASC
 		LIMIT $1
 		FOR UPDATE SKIP LOCKED
 	`
@@ -74,7 +82,17 @@ func (r *Repository) ClaimPending(ctx context.Context, limit int) ([]Event, erro
 	var ids []int64
 	for rows.Next() {
 		var ev Event
-		if err := rows.Scan(&ev.ID, &ev.TargetURL, &ev.Payload, &ev.Status, &ev.CreatedAt); err != nil {
+		if err := rows.Scan(
+			&ev.ID,
+			&ev.TargetURL,
+			&ev.Payload,
+			&ev.Status,
+			&ev.Attempts,
+			&ev.MaxAttempts,
+			&ev.NextRetryAt,
+			&ev.LastError,
+			&ev.CreatedAt,
+		); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("gagal membaca baris event: %w", err)
 		}
@@ -104,16 +122,27 @@ func (r *Repository) ClaimPending(ctx context.Context, limit int) ([]Event, erro
 }
 
 func (r *Repository) MarkSent(ctx context.Context, id int64) error {
-	return r.updateStatus(ctx, id, "sent")
+	if _, err := r.pool.Exec(ctx, `UPDATE events SET status = 'sent', last_error = '' WHERE id = $1`, id); err != nil {
+		return fmt.Errorf("gagal memperbarui status event %d ke sent: %w", id, err)
+	}
+	return nil
 }
 
 func (r *Repository) MarkFailed(ctx context.Context, id int64) error {
-	return r.updateStatus(ctx, id, "failed")
+	if _, err := r.pool.Exec(ctx, `UPDATE events SET status = 'failed' WHERE id = $1`, id); err != nil {
+		return fmt.Errorf("gagal memperbarui status event %d ke failed: %w", id, err)
+	}
+	return nil
 }
 
-func (r *Repository) updateStatus(ctx context.Context, id int64, status string) error {
-	if _, err := r.pool.Exec(ctx, `UPDATE events SET status = $1 WHERE id = $2`, status, id); err != nil {
-		return fmt.Errorf("gagal memperbarui status event %d ke %s: %w", id, status, err)
+func (r *Repository) ScheduleRetry(ctx context.Context, id int64, attempts int, nextRetryAt time.Time, lastErr string) error {
+	query := `
+		UPDATE events
+		SET status = 'pending', attempts = $2, next_retry_at = $3, last_error = $4
+		WHERE id = $1
+	`
+	if _, err := r.pool.Exec(ctx, query, id, attempts, nextRetryAt, lastErr); err != nil {
+		return fmt.Errorf("gagal menjadwalkan retry event %d: %w", id, err)
 	}
 	return nil
 }

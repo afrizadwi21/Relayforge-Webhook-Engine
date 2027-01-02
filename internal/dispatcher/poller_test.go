@@ -16,7 +16,7 @@ type mockOutboxStore struct {
 	mu      sync.Mutex
 	pending []event.Event
 	sent    []int64
-	failed  []int64
+	retried []int64
 }
 
 func (m *mockOutboxStore) ClaimPending(ctx context.Context, limit int) ([]event.Event, error) {
@@ -45,10 +45,10 @@ func (m *mockOutboxStore) MarkSent(ctx context.Context, id int64) error {
 	return nil
 }
 
-func (m *mockOutboxStore) MarkFailed(ctx context.Context, id int64) error {
+func (m *mockOutboxStore) ScheduleRetry(ctx context.Context, id int64, attempts int, nextRetryAt time.Time, lastErr string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.failed = append(m.failed, id)
+	m.retried = append(m.retried, id)
 	return nil
 }
 

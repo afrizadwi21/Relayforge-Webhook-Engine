@@ -14,13 +14,23 @@ CREATE TABLE IF NOT EXISTS events (
 	target_url TEXT NOT NULL,
 	payload JSONB NOT NULL,
 	status TEXT NOT NULL DEFAULT 'pending',
+	attempts INT NOT NULL DEFAULT 0,
+	max_attempts INT NOT NULL DEFAULT 4,
+	next_retry_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	last_error TEXT NOT NULL DEFAULT '',
 	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-
+ALTER TABLE events ADD COLUMN IF NOT EXISTS attempts INT NOT NULL DEFAULT 0;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS max_attempts INT NOT NULL DEFAULT 4;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+ALTER TABLE events ADD COLUMN IF NOT EXISTS last_error TEXT NOT NULL DEFAULT '';
 
 CREATE INDEX IF NOT EXISTS idx_events_status_created_at
 	ON events (status, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_events_pending_retry
+	ON events (status, next_retry_at);
 `
 
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {

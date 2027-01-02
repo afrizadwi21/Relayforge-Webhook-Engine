@@ -12,7 +12,7 @@ import (
 type OutboxStore interface {
 	ClaimPending(ctx context.Context, limit int) ([]event.Event, error)
 	MarkSent(ctx context.Context, id int64) error
-	MarkFailed(ctx context.Context, id int64) error
+	ScheduleRetry(ctx context.Context, id int64, attempts int, nextRetryAt time.Time, lastErr string) error
 }
 
 type WebhookSender interface {
@@ -92,9 +92,11 @@ func (p *Poller) pollOnce(ctx context.Context, jobs chan<- event.Event) {
 
 func (p *Poller) deliver(ev event.Event) {
 	if err := p.sender.Send(context.Background(), ev.TargetURL, ev.Payload); err != nil {
-		log.Printf("gagal mengirim event %d ke %s: %v", ev.ID, ev.TargetURL, err)
-		if markErr := p.store.MarkFailed(context.Background(), ev.ID); markErr != nil {
-			log.Printf("gagal menandai failed event %d: %v", ev.ID, markErr)
+		attempts := ev.Attempts + 1
+		delay := NextRetryDelay(attempts)
+		log.Printf("gagal mengirim event %d (percobaan %d), retry dalam %v: %v", ev.ID, attempts, delay, err)
+		if retryErr := p.store.ScheduleRetry(context.Background(), ev.ID, attempts, time.Now().Add(delay), err.Error()); retryErr != nil {
+			log.Printf("gagal menjadwalkan retry event %d: %v", ev.ID, retryErr)
 		}
 		return
 	}
