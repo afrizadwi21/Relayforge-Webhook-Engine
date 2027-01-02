@@ -3,6 +3,7 @@ package dispatcher
 import (
 	"context"
 	"log"
+	"net/url"
 	"sync"
 	"time"
 
@@ -23,12 +24,13 @@ type WebhookSender interface {
 type Poller struct {
 	store        OutboxStore
 	sender       WebhookSender
+	cb           *CircuitBreaker
 	pollInterval time.Duration
 	batchSize    int
 	workerCount  int
 }
 
-func NewPoller(store OutboxStore, sender WebhookSender, pollInterval time.Duration, batchSize int, workerCount int) *Poller {
+func NewPoller(store OutboxStore, sender WebhookSender, pollInterval time.Duration, batchSize int, workerCount int, cb *CircuitBreaker) *Poller {
 	if workerCount < 1 {
 		workerCount = 1
 	}
@@ -38,6 +40,7 @@ func NewPoller(store OutboxStore, sender WebhookSender, pollInterval time.Durati
 	return &Poller{
 		store:        store,
 		sender:       sender,
+		cb:           cb,
 		pollInterval: pollInterval,
 		batchSize:    batchSize,
 		workerCount:  workerCount,
@@ -92,7 +95,20 @@ func (p *Poller) pollOnce(ctx context.Context, jobs chan<- event.Event) {
 }
 
 func (p *Poller) deliver(ev event.Event) {
+	host := extractHost(ev.TargetURL)
+	if p.cb != nil && !p.cb.Allow(host) {
+		delay := NextRetryDelay(ev.Attempts + 1)
+		log.Printf("circuit breaker open untuk %s, menunda event %d selama %v", host, ev.ID, delay)
+		if retryErr := p.store.ScheduleRetry(context.Background(), ev.ID, ev.Attempts, time.Now().Add(delay), "circuit breaker open"); retryErr != nil {
+			log.Printf("gagal menunda event %d: %v", ev.ID, retryErr)
+		}
+		return
+	}
+
 	if err := p.sender.Send(context.Background(), ev.TargetURL, ev.Payload); err != nil {
+		if p.cb != nil {
+			p.cb.RecordFailure(host)
+		}
 		attempts := ev.Attempts + 1
 		if ev.MaxAttempts > 0 && attempts >= ev.MaxAttempts {
 			log.Printf("event %d mencapai batas percobaan (%d), dipindahkan ke DLQ: %v", ev.ID, attempts, err)
@@ -110,7 +126,18 @@ func (p *Poller) deliver(ev event.Event) {
 		return
 	}
 
+	if p.cb != nil {
+		p.cb.RecordSuccess(host)
+	}
 	if err := p.store.MarkSent(context.Background(), ev.ID); err != nil {
 		log.Printf("gagal menandai sent event %d: %v", ev.ID, err)
 	}
+}
+
+func extractHost(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return rawURL
+	}
+	return u.Host
 }

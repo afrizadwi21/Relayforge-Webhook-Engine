@@ -52,8 +52,9 @@ func main() {
 	eventRepo := event.NewRepository(pool)
 	eventHandler := event.NewHandler(eventRepo, limiter)
 
+	cb := dispatcher.NewCircuitBreaker(5, 30*time.Second)
 	sender := dispatcher.NewSender(5*time.Second, cfg.WebhookSecret)
-	poller := dispatcher.NewPoller(eventRepo, sender, 500*time.Millisecond, 50, 10)
+	poller := dispatcher.NewPoller(eventRepo, sender, 500*time.Millisecond, 50, 10, cb)
 	pollerDone := make(chan struct{})
 	go func() {
 		poller.Run(ctx)

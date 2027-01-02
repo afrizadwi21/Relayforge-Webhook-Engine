@@ -84,7 +84,7 @@ func TestPollerWorkerPool(t *testing.T) {
 	}
 	sender := &mockWebhookSender{failIDs: map[int64]bool{}}
 
-	poller := NewPoller(store, sender, 10*time.Millisecond, 2, 3)
+	poller := NewPoller(store, sender, 10*time.Millisecond, 2, 3, NewCircuitBreaker(5, 30*time.Second))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
