@@ -17,6 +17,7 @@ type mockOutboxStore struct {
 	pending []event.Event
 	sent    []int64
 	retried []int64
+	dead    []int64
 }
 
 func (m *mockOutboxStore) ClaimPending(ctx context.Context, limit int) ([]event.Event, error) {
@@ -49,6 +50,13 @@ func (m *mockOutboxStore) ScheduleRetry(ctx context.Context, id int64, attempts 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.retried = append(m.retried, id)
+	return nil
+}
+
+func (m *mockOutboxStore) MarkDead(ctx context.Context, id int64, attempts int, lastErr string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.dead = append(m.dead, id)
 	return nil
 }
 

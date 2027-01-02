@@ -3,11 +3,15 @@ package event
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+var ErrNotFound = errors.New("event tidak ditemukan")
 
 type Event struct {
 	ID          int64           `json:"id"`
@@ -145,4 +149,91 @@ func (r *Repository) ScheduleRetry(ctx context.Context, id int64, attempts int, 
 		return fmt.Errorf("gagal menjadwalkan retry event %d: %w", id, err)
 	}
 	return nil
+}
+
+func (r *Repository) MarkDead(ctx context.Context, id int64, attempts int, lastErr string) error {
+	query := `
+		UPDATE events
+		SET status = 'dead', attempts = $2, last_error = $3
+		WHERE id = $1
+	`
+	if _, err := r.pool.Exec(ctx, query, id, attempts, lastErr); err != nil {
+		return fmt.Errorf("gagal memindahkan event %d ke DLQ: %w", id, err)
+	}
+	return nil
+}
+
+func (r *Repository) ListDead(ctx context.Context, limit int) ([]Event, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+
+	query := `
+		SELECT id, target_url, payload, status, attempts, max_attempts, next_retry_at, last_error, created_at
+		FROM events
+		WHERE status = 'dead'
+		ORDER BY created_at DESC
+		LIMIT $1
+	`
+
+	rows, err := r.pool.Query(ctx, query, limit)
+	if err != nil {
+		return nil, fmt.Errorf("gagal mengambil daftar DLQ: %w", err)
+	}
+	defer rows.Close()
+
+	events := make([]Event, 0)
+	for rows.Next() {
+		var ev Event
+		if err := rows.Scan(
+			&ev.ID,
+			&ev.TargetURL,
+			&ev.Payload,
+			&ev.Status,
+			&ev.Attempts,
+			&ev.MaxAttempts,
+			&ev.NextRetryAt,
+			&ev.LastError,
+			&ev.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("gagal membaca baris DLQ: %w", err)
+		}
+		events = append(events, ev)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterasi daftar DLQ: %w", err)
+	}
+
+	return events, nil
+}
+
+func (r *Repository) ReplayDead(ctx context.Context, id int64) (Event, error) {
+	query := `
+		UPDATE events
+		SET status = 'pending', attempts = 0, next_retry_at = NOW(), last_error = ''
+		WHERE id = $1 AND status = 'dead'
+		RETURNING id, target_url, payload, status, attempts, max_attempts, next_retry_at, last_error, created_at
+	`
+
+	var ev Event
+	err := r.pool.QueryRow(ctx, query, id).Scan(
+		&ev.ID,
+		&ev.TargetURL,
+		&ev.Payload,
+		&ev.Status,
+		&ev.Attempts,
+		&ev.MaxAttempts,
+		&ev.NextRetryAt,
+		&ev.LastError,
+		&ev.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Event{}, ErrNotFound
+		}
+		return Event{}, fmt.Errorf("gagal me-replay event %d: %w", id, err)
+	}
+
+	return ev, nil
 }

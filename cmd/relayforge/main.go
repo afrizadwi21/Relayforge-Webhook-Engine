@@ -67,6 +67,8 @@ func main() {
 		_ = json.NewEncoder(w).Encode(healthResponse{Status: "ok"})
 	})
 	mux.HandleFunc("POST /events", eventHandler.CreateEvent)
+	mux.HandleFunc("GET /dlq", eventHandler.ListDLQ)
+	mux.HandleFunc("POST /dlq/{id}/replay", eventHandler.ReplayDLQ)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,

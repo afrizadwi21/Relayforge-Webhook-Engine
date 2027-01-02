@@ -13,6 +13,7 @@ type OutboxStore interface {
 	ClaimPending(ctx context.Context, limit int) ([]event.Event, error)
 	MarkSent(ctx context.Context, id int64) error
 	ScheduleRetry(ctx context.Context, id int64, attempts int, nextRetryAt time.Time, lastErr string) error
+	MarkDead(ctx context.Context, id int64, attempts int, lastErr string) error
 }
 
 type WebhookSender interface {
@@ -93,6 +94,14 @@ func (p *Poller) pollOnce(ctx context.Context, jobs chan<- event.Event) {
 func (p *Poller) deliver(ev event.Event) {
 	if err := p.sender.Send(context.Background(), ev.TargetURL, ev.Payload); err != nil {
 		attempts := ev.Attempts + 1
+		if ev.MaxAttempts > 0 && attempts >= ev.MaxAttempts {
+			log.Printf("event %d mencapai batas percobaan (%d), dipindahkan ke DLQ: %v", ev.ID, attempts, err)
+			if deadErr := p.store.MarkDead(context.Background(), ev.ID, attempts, err.Error()); deadErr != nil {
+				log.Printf("gagal memindahkan event %d ke DLQ: %v", ev.ID, deadErr)
+			}
+			return
+		}
+
 		delay := NextRetryDelay(attempts)
 		log.Printf("gagal mengirim event %d (percobaan %d), retry dalam %v: %v", ev.ID, attempts, delay, err)
 		if retryErr := p.store.ScheduleRetry(context.Background(), ev.ID, attempts, time.Now().Add(delay), err.Error()); retryErr != nil {

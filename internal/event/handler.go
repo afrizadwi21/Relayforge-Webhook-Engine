@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 )
 
-type Creator interface {
+type EventStore interface {
 	Create(ctx context.Context, targetURL string, payload json.RawMessage) (Event, error)
+	ListDead(ctx context.Context, limit int) ([]Event, error)
+	ReplayDead(ctx context.Context, id int64) (Event, error)
 }
 
 type RateLimiter interface {
@@ -17,11 +21,11 @@ type RateLimiter interface {
 }
 
 type Handler struct {
-	repo    Creator
+	repo    EventStore
 	limiter RateLimiter
 }
 
-func NewHandler(repo Creator, limiter ...RateLimiter) *Handler {
+func NewHandler(repo EventStore, limiter ...RateLimiter) *Handler {
 	var rl RateLimiter
 	if len(limiter) > 0 {
 		rl = limiter[0]
@@ -76,6 +80,37 @@ func (h *Handler) CreateEvent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusAccepted, ev)
+}
+
+func (h *Handler) ListDLQ(w http.ResponseWriter, r *http.Request) {
+	events, err := h.repo.ListDead(r.Context(), 50)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "gagal mengambil daftar DLQ"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"events": events})
+}
+
+func (h *Handler) ReplayDLQ(w http.ResponseWriter, r *http.Request) {
+	idStr := r.PathValue("id")
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "id event tidak valid"})
+		return
+	}
+
+	ev, err := h.repo.ReplayDead(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, errorResponse{Error: "event DLQ tidak ditemukan"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "gagal me-replay event"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, ev)
 }
 
 func isValidHTTPURL(raw string) bool {

@@ -11,12 +11,28 @@ import (
 	"time"
 )
 
-type mockCreator struct {
-	createFn func(ctx context.Context, targetURL string, payload json.RawMessage) (Event, error)
+type mockEventStore struct {
+	createFn     func(ctx context.Context, targetURL string, payload json.RawMessage) (Event, error)
+	listDeadFn   func(ctx context.Context, limit int) ([]Event, error)
+	replayDeadFn func(ctx context.Context, id int64) (Event, error)
 }
 
-func (m *mockCreator) Create(ctx context.Context, targetURL string, payload json.RawMessage) (Event, error) {
+func (m *mockEventStore) Create(ctx context.Context, targetURL string, payload json.RawMessage) (Event, error) {
 	return m.createFn(ctx, targetURL, payload)
+}
+
+func (m *mockEventStore) ListDead(ctx context.Context, limit int) ([]Event, error) {
+	if m.listDeadFn != nil {
+		return m.listDeadFn(ctx, limit)
+	}
+	return nil, nil
+}
+
+func (m *mockEventStore) ReplayDead(ctx context.Context, id int64) (Event, error) {
+	if m.replayDeadFn != nil {
+		return m.replayDeadFn(ctx, id)
+	}
+	return Event{}, nil
 }
 
 func TestCreateEvent(t *testing.T) {
@@ -67,7 +83,7 @@ func TestCreateEvent(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			handler := NewHandler(&mockCreator{createFn: tc.mockFn})
+			handler := NewHandler(&mockEventStore{createFn: tc.mockFn})
 			req := httptest.NewRequest(http.MethodPost, "/events", bytes.NewBufferString(tc.body))
 			rec := httptest.NewRecorder()
 
@@ -78,4 +94,44 @@ func TestCreateEvent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReplayDLQ(t *testing.T) {
+	mux := http.NewServeMux()
+	handler := NewHandler(&mockEventStore{
+		replayDeadFn: func(ctx context.Context, id int64) (Event, error) {
+			if id == 99 {
+				return Event{}, ErrNotFound
+			}
+			return Event{ID: id, Status: "pending"}, nil
+		},
+	})
+	mux.HandleFunc("POST /dlq/{id}/replay", handler.ReplayDLQ)
+
+	t.Run("sukses replay event DLQ", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/dlq/7/replay", nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, ingin 200", rec.Code)
+		}
+	})
+
+	t.Run("gagal 404 jika event tidak ditemukan", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/dlq/99/replay", nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, ingin 404", rec.Code)
+		}
+	})
+
+	t.Run("gagal 400 jika id bukan angka", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/dlq/abc/replay", nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, ingin 400", rec.Code)
+		}
+	})
 }
