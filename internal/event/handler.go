@@ -12,12 +12,21 @@ type Creator interface {
 	Create(ctx context.Context, targetURL string, payload json.RawMessage) (Event, error)
 }
 
-type Handler struct {
-	repo Creator
+type RateLimiter interface {
+	Allow(ctx context.Context, key string) (bool, error)
 }
 
-func NewHandler(repo Creator) *Handler {
-	return &Handler{repo: repo}
+type Handler struct {
+	repo    Creator
+	limiter RateLimiter
+}
+
+func NewHandler(repo Creator, limiter ...RateLimiter) *Handler {
+	var rl RateLimiter
+	if len(limiter) > 0 {
+		rl = limiter[0]
+	}
+	return &Handler{repo: repo, limiter: rl}
 }
 
 type createEventRequest struct {
@@ -39,6 +48,19 @@ func (h *Handler) CreateEvent(w http.ResponseWriter, r *http.Request) {
 	if !isValidHTTPURL(req.TargetURL) {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "target_url harus berupa URL http/https yang valid"})
 		return
+	}
+
+	if h.limiter != nil {
+		u, _ := url.ParseRequestURI(req.TargetURL)
+		allowed, err := h.limiter.Allow(r.Context(), u.Host)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "gagal memeriksa rate limit"})
+			return
+		}
+		if !allowed {
+			writeJSON(w, http.StatusTooManyRequests, errorResponse{Error: "rate limit terlampaui, coba lagi sebentar"})
+			return
+		}
 	}
 
 	trimmedPayload := bytes.TrimSpace(req.Payload)

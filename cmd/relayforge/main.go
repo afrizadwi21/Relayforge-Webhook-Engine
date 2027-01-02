@@ -14,6 +14,7 @@ import (
 	"github.com/afrizadwi21/relayforge-webhook-engine/internal/db"
 	"github.com/afrizadwi21/relayforge-webhook-engine/internal/dispatcher"
 	"github.com/afrizadwi21/relayforge-webhook-engine/internal/event"
+	"github.com/afrizadwi21/relayforge-webhook-engine/internal/ratelimit"
 )
 
 type healthResponse struct {
@@ -38,8 +39,18 @@ func main() {
 	}
 	log.Println("Migrasi database selesai!")
 
+	redisClient, err := ratelimit.Connect(ctx, cfg.RedisAddr)
+	if err != nil {
+		log.Fatalf("koneksi redis gagal: %v", err)
+	}
+	defer func() {
+		_ = redisClient.Close()
+	}()
+	log.Println("Berhasil terhubung ke Redis!")
+
+	limiter := ratelimit.NewLimiter(redisClient, 100, 50)
 	eventRepo := event.NewRepository(pool)
-	eventHandler := event.NewHandler(eventRepo)
+	eventHandler := event.NewHandler(eventRepo, limiter)
 
 	sender := dispatcher.NewSender(5*time.Second, cfg.WebhookSecret)
 	poller := dispatcher.NewPoller(eventRepo, sender, 500*time.Millisecond, 50, 10)
